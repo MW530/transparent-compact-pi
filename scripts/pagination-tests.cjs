@@ -134,4 +134,25 @@ module.exports = async function paginationTests(h) {
   assert(stale.includes("before/after") && stale.includes("offset=0 with charOffset=0"));
   const repaired = await call("grep", { ...staleArgs, charOffset: 0 });
   assert(repaired.includes(">> SMALL_CONTEXT_MATCH"), "the suggested repair works in one step");
+
+  console.log("== Subagent grep: scan budget returns partial matches instead of stalling ==");
+  const budgetManager = SessionManager.inMemory(root);
+  for (let i = 0; i < 60; i++) {
+    budgetManager.appendMessage(user(`GREP_BUDGET_MATCH_${i}\n` + Array.from({ length: 100 }, (_, j) => `filler line ${i} ${j}`).join("\n")));
+  }
+  const budgetCtx = makeContext(budgetManager, root);
+  const realNow = Date.now;
+  let clock = realNow();
+  try {
+    // Advance the clock on every read so the 2s scan budget is reached
+    // deterministically after a few hundred lines instead of waiting.
+    Date.now = () => (clock += 1_000);
+    const partial = await searchTool(ext, budgetCtx, "grep", { pattern: "^GREP_BUDGET_MATCH_", before: 0, after: 0, maxMatches: 100 });
+    assert(partial.includes("[grep scan budget reached"), "grep reports that the scan was truncated");
+    assert(partial.includes("results are PARTIAL"), "partial results are explicit");
+    assert(partial.includes("GREP_BUDGET_MATCH_0"), "matches found before the budget are returned");
+    assert(!partial.includes("GREP_BUDGET_MATCH_59"), "lines after the budget are not searched");
+  } finally {
+    Date.now = realNow;
+  }
 };

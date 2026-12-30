@@ -611,9 +611,12 @@ that looks like an ENTRY header, determines attribution.
 
 List and search return a `throughEntry` boundary for paging against appends. Repeat it and the
 other effective parameters when continuing. The subagent uses one transcript snapshot per lookup;
-direct tools render afresh. Related entries are one hop in chronological order: assistant to
-matched results, or result to its originating assistant (including sibling calls, not their
-results). Relations use raw pending IDs and matching tool names.
+direct tools render afresh. A `grep` scan has a 2-second wall-clock budget checked periodically
+while scanning lines; if reached, matches found so far are returned with a PARTIAL notice and a
+request to narrow the pattern or file. Evaluation of a single regex against one line is not
+interrupted. Related entries are one hop in chronological order: assistant to matched results, or
+result to its originating assistant (including sibling calls, not their results). Relations use
+raw pending IDs and matching tool names.
 
 `context_lookup` runs sequentially. The default limit is three consecutive distinct lookup call
 IDs, including earlier pending siblings, until a user message, standalone Bash or non-recovery

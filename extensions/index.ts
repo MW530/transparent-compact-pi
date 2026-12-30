@@ -67,6 +67,7 @@ const cfg = {
   argSnippetChars: NORMAL_PREVIEW_CHARS,
   listMaxChars: 12_000,
   grepMaxChars: 12_000,
+  grepScanBudgetMs: 2_000,
   showEntryMaxChars: 24_000,
   lookupAnswerMaxChars: 12_000,
 };
@@ -1210,11 +1211,25 @@ function grepTranscript(transcripts: Transcript[], opts: GrepOptions, onContinua
   const startCharOffset = Math.max(0, Math.floor(opts.charOffset ?? 0));
   let charOffset = startCharOffset;
   const hits: { transcript: Transcript; line: number }[] = [];
-  for (const d of targets) {
-    for (let i = 0; i < d.lines.length; i++) if (re.test(d.lines[i])) hits.push({ transcript: d, line: i });
+  // A model-written regex can be expensive per line (especially look-arounds)
+  // and a large session can contain millions of lines. Bound the synchronous
+  // scan so one grep call cannot block the event loop indefinitely; return the
+  // matches found so far with a clear PARTIAL notice.
+  const scanStarted = Date.now();
+  let scanned = 0, totalLines = 0, scanTruncated = false;
+  for (const d of targets) totalLines += d.lines.length;
+  scan: for (const d of targets) {
+    for (let i = 0; i < d.lines.length; i++) {
+      if ((scanned & 63) === 0 && Date.now() - scanStarted > cfg.grepScanBudgetMs) { scanTruncated = true; break scan; }
+      scanned++;
+      if (re.test(d.lines[i])) hits.push({ transcript: d, line: i });
+    }
   }
-  if (hits.length === 0) return `No matches for /${opts.pattern}/ in ${targets.map((t) => t.name).join(", ") || "(no transcripts)"}.`;
-  if (offset >= hits.length) return `No more matches at offset=${offset} (${hits.length} total matches).`;
+  const budgetNote = scanTruncated
+    ? `\n[grep scan budget reached after ${scanned.toLocaleString()} of ${totalLines.toLocaleString()} lines; results are PARTIAL and later lines were not searched. Use a cheaper or more selective pattern (avoid per-line look-arounds), or narrow the search with file.]`
+    : "";
+  if (hits.length === 0) return `No matches for /${opts.pattern}/ in ${targets.map((t) => t.name).join(", ") || "(no transcripts)"}.${budgetNote}`;
+  if (offset >= hits.length) return `No more matches at offset=${offset} (${hits.length} total matches).${budgetNote}`;
 
   const out: string[] = [];
   let size = 0;
@@ -1244,7 +1259,7 @@ function grepTranscript(transcripts: Transcript[], opts: GrepOptions, onContinua
   if (next < hits.length && (next > offset || charOffset > startCharOffset)) {
     onContinuation?.({ offset: next, charOffset, throughEntry });
   }
-  return out.join("\n\n") + notice;
+  return out.join("\n\n") + notice + budgetNote;
 }
 
 function showEntry(transcripts: Transcript[], opts: { id: string; includeRelated?: boolean; file?: string; maxLines?: number; offset?: number }, onContinuation?: OnContinuation): string {
