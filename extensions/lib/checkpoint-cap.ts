@@ -122,11 +122,22 @@ interface Row {
   tightened: boolean;
 }
 
+export interface IncrementalCharCost {
+  base: number;
+  has: (id: string) => boolean;
+  lineCost: (id: string) => number;
+}
+export interface CharCostFn {
+  (ids: string[]): number;
+  /** Optional additive model of extraChars, enabling exact O(1) updates when references disappear. */
+  incremental?: IncrementalCharCost;
+}
+
 /** Stop as soon as the budget fits: 120-char previews, then 80, adjacent
  * tool-only prefix folding, then row truncation or removal.
  * Every rung walks oldest first, across all spans (not just the new one).
  */
-export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (ids: string[]) => number = () => 0,
+export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: CharCostFn = () => 0,
   guidance: (text: string) => string = (text) => text, observe?: CapRowObserver,
   // Optional per-message presentation, co-indexed with the canonical spans.
   displayLines = spans.map((span) => span.lines)): CappedSpans {
@@ -153,6 +164,43 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
   const currentIds = () => references(states.flatMap((rows) => rows.flatMap((row) => row.calls ?? [])));
   const measure = () => states.reduce((n, rows) => n + rows.reduce((s, row, i) =>
     s + row.text.length + 1 - (joined(rows, i) ? TOOL_PREFIX.length - 1 : 0), 0), 0) + extraChars(currentIds());
+  const rowCost = (rows: Row[], i: number) => rows[i].text.length + 1 - (joined(rows, i) ? TOOL_PREFIX.length - 1 : 0);
+  // Destructive trimming used to call measure() after every removed row/call,
+  // rescanning all remaining rows and re-rendering the whole location dictionary
+  // (quadratic on long, heavily capped histories). When the caller supplies an
+  // additive dictionary cost model, track the same size incrementally; fall back
+  // to a full measure() otherwise.
+  const incremental = extraChars.incremental;
+  const idCounts = new Map<string, number>();
+  let knownIds = 0;
+  if (incremental) {
+    for (const rows of states) for (const row of rows) for (const call of row.calls ?? [])
+      for (const id of new Set(call.locations ?? [])) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+    for (const id of idCounts.keys()) if (incremental.has(id)) knownIds++;
+  }
+  const dropIds = (calls: ToolStub[] | undefined) => {
+    if (!incremental) return;
+    for (const call of calls ?? []) for (const id of new Set(call.locations ?? [])) {
+      const count = idCounts.get(id) ?? 0;
+      if (count <= 1) {
+        idCounts.delete(id);
+        if (incremental.has(id)) {
+          size -= incremental.lineCost(id) + (knownIds === 1 ? incremental.base : 0);
+          knownIds--;
+        }
+      } else idCounts.set(id, count - 1);
+    }
+  };
+  const dropRow = (rows: Row[], index: number) => {
+    const removed = rows[index];
+    const oldRemoved = rowCost(rows, index);
+    const oldNext = index + 1 < rows.length ? rowCost(rows, index + 1) : 0;
+    rows.splice(index, 1);
+    size -= oldRemoved;
+    if (incremental) size += (index < rows.length ? rowCost(rows, index) : 0) - oldNext;
+    dropIds(removed.calls);
+    if (!incremental) size = measure();
+  };
   const finish = (): CappedSpans => ({
     lines: states.map((rows, span) => {
       const lines: string[] = [];
@@ -197,11 +245,14 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       const row = rows[i];
       if (row.protected || row.text.startsWith("[User]:") || row.text === FILTER_MARKER) { i++; continue; }
       if (row.calls && row.calls.length > 1) {
-        row.calls.shift();
+        const removed = row.calls.shift()!;
+        const before = row.text.length;
         row.text = render(row);
-      } else rows.splice(i, 1);
+        size += row.text.length - before;
+        dropIds([removed]);
+        if (!incremental) size = measure();
+      } else dropRow(rows, i);
       trimmed[span] = true;
-      size = measure();
     }
   }
   // Stub each oversized user line once. Canonical lines remain untouched, so
@@ -219,16 +270,17 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       if (stub.length >= line.length) continue;
       row.text = stub;
       trimmed[span] = true;
-      size = measure();
+      size += stub.length - line.length;
+      if (!incremental) size = measure();
     }
   }
   for (let span = 0; span < states.length && size > budget; span++) {
+    let i = 0;
     while (size > budget) {
-      const index = states[span].findIndex((row) => !row.protected && row.text !== FILTER_MARKER);
-      if (index < 0) break;
-      states[span].splice(index, 1);
+      while (i < states[span].length && (states[span][i].protected || states[span][i].text === FILTER_MARKER)) i++;
+      if (i >= states[span].length) break;
+      dropRow(states[span], i);
       trimmed[span] = true;
-      size = measure();
     }
   }
   return finish();

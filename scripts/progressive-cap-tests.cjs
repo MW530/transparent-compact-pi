@@ -107,6 +107,40 @@ module.exports = async function (h) {
   assert(!JSON.stringify(hiddenMiddle).includes("ZZZZ"), "new records do not preserve a command tail");
   assert.deepEqual(capSpans(original, 0).lines, [[], []], "the final fallback still terminates below tiny budgets");
 
+  console.log("== Incremental dictionary cost: exact subsets and equivalent cap results ==");
+  const { Locations } = await jiti.import(path.resolve(__dirname, "../extensions/lib/tool-stubs/locations.mjs"));
+  const capLocations = new Locations("/work/project");
+  const capIds = ["src/a.ts", "https://example.invalid/x", "$ROOT/b.ts", "c.ts"].map((value) => capLocations.ref(value).id);
+  const dictionaryCost = (subset) => { const text = capLocations.render(new Set(subset)); return text ? text.length + 2 : 0; };
+  const incremental = capLocations.incrementalCost();
+  for (let mask = 0; mask < (1 << capIds.length); mask++) {
+    const subset = capIds.filter((_, i) => mask & (1 << i));
+    let cost = 0, count = 0;
+    for (const id of subset) if (incremental.has(id)) { cost += incremental.lineCost(id); count++; }
+    assert.equal(count ? cost + incremental.base : 0, dictionaryCost(subset), `incremental dictionary cost for subset ${subset}`);
+  }
+  const manyCalls = (offset) => Array.from({ length: 350 }, (_, i) => {
+    const call = command(`echo ${offset + i} ${"q".repeat(200)}`);
+    return { calls: [{ ...call, locations: [i === 123 ? "@999" : capIds[(offset + i) % capIds.length]] }], mergeable: true };
+  });
+  const cappingSpans = freeze([
+    span(["[User]: " + "u".repeat(600), ...manyCalls(0)]),
+    span([...manyCalls(350), "[User]: recent tail"]),
+  ]);
+  const spanChars = chars(cappingSpans);
+  const fullChars = spanChars + dictionaryCost(capIds);
+  for (const budget of [0, 500, 2000, Math.floor(fullChars / 2), fullChars, fullChars + 1000]) {
+    let recomputations = 0;
+    const incrementalCost = Object.assign(
+      (subset) => { recomputations++; return dictionaryCost(subset); },
+      { incremental: capLocations.incrementalCost() },
+    );
+    const expected = capSpans(cappingSpans, budget, dictionaryCost);
+    const actual = capSpans(cappingSpans, budget, incrementalCost);
+    assert.deepEqual(actual, expected, `incremental cap matches full recomputation at budget ${budget}`);
+    assert.equal(recomputations, 1, "the dictionary cost is not recomputed while rows and calls are removed");
+  }
+
   console.log("== Headless checkpoints reserve the latest input, not the entire turn ==");
   const instruction = "TASK_START " + "a".repeat(9000) + " TASK_END";
   for (const mode of ["print", "json", "rpc", "tui"]) {

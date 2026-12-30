@@ -959,7 +959,10 @@ function buildMechanicalSummary(opts: {
   }) : rendered.spans;
   const locations = new Locations(opts.cwd, opts.locations ?? checkpointLocations(opts.branchEntries));
   const dictionary = (ids: string[]) => locations.render(new Set(ids));
-  const dictionaryCost = (ids: string[]) => { const text = dictionary(ids); return text ? text.length + 2 : 0; };
+  const dictionaryCost = Object.assign(
+    (ids: string[]) => { const text = dictionary(ids); return text ? text.length + 2 : 0; },
+    { incremental: locations.incrementalCost() },
+  );
   const coversOf = (s: { from?: string; to?: string }): string | undefined => (s.from && s.to ? `${s.from} → ${s.to}` : undefined);
 
   // Inline reads count in span size exactly once and are structurally protected

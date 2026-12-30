@@ -461,8 +461,9 @@ the budget fits:
 1. Tighten literal Bash previews to 120 encoded units, then make a separate pass at 80. Use the
    canonical head, not the previous reduction. Structured outlines and outcome suffixes stay whole.
 2. Fold repeated `[Tools]:` prefixes for adjacent mergeable tool-only rows in the same span.
-3. Drop unprotected non-user rows, removing one call at a time from structured batches. Recompute
-   dictionary cost as references disappear.
+3. Drop unprotected non-user rows, removing one call at a time from structured batches. Update
+   dictionary cost incrementally as references disappear when the renderer provides an additive
+   cost model; otherwise recompute it after each removal.
 4. Shorten long user rows to marked head stubs, then remove remaining unprotected rows only as a
    last resort.
 

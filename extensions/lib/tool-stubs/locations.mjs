@@ -2,6 +2,9 @@ import path from 'node:path';
 
 /** Append-only, checkpoint-scoped identities. No filesystem access or expansion. */
 export class Locations {
+  static HEADER = '<locations note="lexical references, not verified accesses; ? means unknown cwd">';
+  static FOOTER = '</locations>';
+
   constructor(cwd, entries = []) {
     this.cwd = cwd;
     this.entries = entries.map(entry => ({ ...entry }));
@@ -32,11 +35,26 @@ export class Locations {
     return entry;
   }
 
+  line(entry) {
+    return `${entry.id} ${entry.kind !== 'path' ? entry.kind.toUpperCase() + ' ' : ''}${JSON.stringify(entry.display)}`;
+  }
+
   render(ids) {
     const entries = ids ? this.entries.filter(entry => ids.has(entry.id)) : this.entries;
     if (!entries.length) return '';
-    return ['<locations note="lexical references, not verified accesses; ? means unknown cwd">',
-      ...entries.map(entry => `${entry.id} ${entry.kind !== 'path' ? entry.kind.toUpperCase() + ' ' : ''}${JSON.stringify(entry.display)}`),
-      '</locations>'].join('\n');
+    return [Locations.HEADER, ...entries.map(entry => this.line(entry)), Locations.FOOTER].join('\n');
+  }
+
+  /** Exact additive cost model for render(ids) + 2, so callers can update the
+   * dictionary cost when single references are removed without re-rendering. */
+  incrementalCost() {
+    const lineCosts = new Map();
+    for (const entry of this.entries)
+      lineCosts.set(entry.id, (lineCosts.get(entry.id) ?? 0) + this.line(entry).length + 1);
+    return {
+      base: Locations.HEADER.length + Locations.FOOTER.length + 3,
+      has: (id) => lineCosts.has(id),
+      lineCost: (id) => lineCosts.get(id) ?? 0,
+    };
   }
 }
